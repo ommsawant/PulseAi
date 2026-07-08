@@ -15,16 +15,19 @@ import {
   LayoutDashboard,
   Plus,
   RefreshCw,
+  Search,
+  Shield,
   Smile,
   Star,
   TrendingDown,
   TrendingUp,
+  User,
   Users,
   X,
   Zap
 } from "lucide-react";
 
-type Tab = "overview" | "questions" | "history";
+type Tab = "overview" | "questions" | "history" | "userProfile" | "aiContext";
 
 interface Question {
   id: number;
@@ -712,8 +715,29 @@ export function DashboardApp() {
   const navItems: { id: Tab; label: string; icon: React.ReactNode }[] = [
     { id: "overview", label: "Overview", icon: <LayoutDashboard size={18} /> },
     { id: "questions", label: "Pulse Questions", icon: <HelpCircle size={18} /> },
-    { id: "history", label: "Response Log", icon: <History size={18} /> }
+    { id: "history", label: "Response Log", icon: <History size={18} /> },
+    { id: "aiContext", label: "AI Context", icon: <Brain size={18} /> },
+    { id: "userProfile", label: "User Profile", icon: <User size={18} /> }
   ];
+
+  // Gather all employees across all three sentiment groups
+  const allEmployees: EmployeeAnalytics[] = [
+    ...(analytics?.topHappy ?? []),
+    ...(analytics?.topUnderPressure ?? []),
+    ...(analytics?.topNeedsAttention ?? [])
+  ].reduce<EmployeeAnalytics[]>((acc, emp) => {
+    if (!acc.find((e) => e.username === emp.username)) acc.push(emp);
+    return acc;
+  }, []);
+
+  const [aiSearchQuery, setAiSearchQuery] = useState("");
+  const [aiStatusFilter, setAiStatusFilter] = useState<"all" | EmployeeAnalytics["status"]>("all");
+
+  const filteredEmployees = allEmployees.filter((emp) => {
+    const matchesSearch = emp.username.toLowerCase().includes(aiSearchQuery.toLowerCase());
+    const matchesStatus = aiStatusFilter === "all" || emp.status === aiStatusFilter;
+    return matchesSearch && matchesStatus;
+  });
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-gradient-to-br from-slate-100 to-slate-200/60 font-sans text-slate-800"
@@ -781,11 +805,15 @@ export function DashboardApp() {
               {activeTab === "overview" && "Organizational Health Overview"}
               {activeTab === "questions" && "Pulse Question Manager"}
               {activeTab === "history" && "Employee Response Log"}
+              {activeTab === "aiContext" && "AI Employee Context"}
+              {activeTab === "userProfile" && "HR Admin Profile"}
             </h2>
             <p className="text-xs font-medium text-slate-400 mt-0.5">
               {activeTab === "overview" && "Live sentiment analysis, KPIs and employee well-being metrics."}
               {activeTab === "questions" && "Deploy or create dynamic micro-surveys to workstation widgets."}
               {activeTab === "history" && "Audit log of all submitted workstation pulses."}
+              {activeTab === "aiContext" && "Browse all employees and generate AI-powered HRBP insights."}
+              {activeTab === "userProfile" && "Your HR admin account details, activity summary and system status."}
             </p>
           </div>
 
@@ -1293,6 +1321,278 @@ export function DashboardApp() {
                       </table>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* ════════ AI CONTEXT TAB ════════ */}
+              {activeTab === "aiContext" && (
+                insightEmployee ? (
+                  <EmployeeReportView
+                    employee={insightEmployee}
+                    context={selectedContext}
+                    insight={selectedInsight}
+                    isLoading={insightLoadingFor === insightEmployee.username}
+                    error={insightError}
+                    onClose={() => {
+                      setInsightEmployee(null);
+                      setSelectedInsight(null);
+                      setSelectedContext(null);
+                      setInsightError(null);
+                    }}
+                    onRefresh={() => void loadEmployeeInsight(insightEmployee, true)}
+                  />
+                ) : (
+                  <div className="space-y-6">
+                    {/* Search + Filter Bar */}
+                    <div className="flex flex-col sm:flex-row gap-3">
+                      <div className="relative flex-1">
+                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          placeholder="Search employee by username…"
+                          value={aiSearchQuery}
+                          onChange={(e) => setAiSearchQuery(e.target.value)}
+                          className="w-full rounded-xl border border-slate-200 bg-white pl-9 pr-4 py-2.5 text-sm outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-500/10 shadow-sm"
+                        />
+                      </div>
+                      <div className="flex gap-2 flex-wrap">
+                        {(["all", "Happy", "Under Pressure", "Needs HR Attention"] as const).map((f) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => setAiStatusFilter(f as typeof aiStatusFilter)}
+                            className={`rounded-xl border px-4 py-2 text-xs font-bold transition ${
+                              aiStatusFilter === f
+                                ? "bg-teal-600 border-teal-600 text-white shadow-sm"
+                                : "bg-white border-slate-200 text-slate-500 hover:bg-slate-50"
+                            }`}
+                          >
+                            {f === "all" ? "All Employees" : f}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Employee count label */}
+                    <p className="text-xs text-slate-400 font-semibold">
+                      Showing <span className="text-slate-700 font-bold">{filteredEmployees.length}</span> of {allEmployees.length} employees
+                    </p>
+
+                    {/* Employee Cards Grid */}
+                    {filteredEmployees.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
+                        <Search size={36} className="mx-auto text-slate-300 mb-3" />
+                        <p className="text-sm font-bold text-slate-600">No employees match your search.</p>
+                        <p className="text-xs text-slate-400 mt-1">Try a different name or status filter.</p>
+                      </div>
+                    ) : (
+                      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                        {filteredEmployees.map((emp) => {
+                          const initials = emp.username.split(".").map((s) => s[0]).join("").toUpperCase().slice(0, 2);
+                          const avatarColor =
+                            emp.status === "Happy"
+                              ? "from-emerald-400 to-emerald-600"
+                              : emp.status === "Under Pressure"
+                              ? "from-amber-400 to-amber-600"
+                              : "from-rose-400 to-rose-600";
+                          const borderColor =
+                            emp.status === "Happy"
+                              ? "border-emerald-100 hover:border-emerald-300"
+                              : emp.status === "Under Pressure"
+                              ? "border-amber-100 hover:border-amber-300"
+                              : "border-rose-100 hover:border-rose-300";
+                          const scoreColor =
+                            emp.averageScore >= 3.2
+                              ? "text-emerald-600"
+                              : emp.averageScore >= 2.0
+                              ? "text-amber-600"
+                              : "text-rose-600";
+                          return (
+                            <div
+                              key={emp.username}
+                              className={`rounded-2xl border bg-white p-5 shadow-sm transition-all duration-200 hover:shadow-md ${borderColor}`}
+                            >
+                              {/* Avatar + name */}
+                              <div className="flex items-center gap-3 mb-4">
+                                <div className={`h-12 w-12 rounded-full bg-gradient-to-br ${avatarColor} text-white font-extrabold text-lg flex items-center justify-center shadow-inner shrink-0`}>
+                                  {initials}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="font-extrabold text-sm text-slate-900 truncate">{emp.username}</p>
+                                  <SentimentBadge status={emp.status} />
+                                </div>
+                              </div>
+
+                              {/* Stat pills */}
+                              <div className="grid grid-cols-2 gap-2 mb-4">
+                                <div className="rounded-lg bg-slate-50 border border-slate-100 p-2 text-center">
+                                  <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Score</p>
+                                  <p className={`text-base font-black mt-0.5 ${scoreColor}`}>{emp.averageScore.toFixed(1)}<span className="text-xs font-semibold text-slate-400">/4.0</span></p>
+                                </div>
+                                <div className="rounded-lg bg-slate-50 border border-slate-100 p-2 text-center">
+                                  <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Pulses</p>
+                                  <p className="text-base font-black text-slate-800 mt-0.5">{emp.responseCount}</p>
+                                </div>
+                              </div>
+
+                              <p className="text-[10px] text-slate-400 mb-3">
+                                Last active: <span className="font-semibold text-slate-500">{new Date(emp.lastResponseAt).toLocaleDateString()}</span>
+                              </p>
+
+                              {/* AI Context button */}
+                              <button
+                                type="button"
+                                disabled={insightLoadingFor === emp.username}
+                                onClick={() => void loadEmployeeInsight(emp)}
+                                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-teal-200 bg-teal-50/60 px-4 py-2 text-xs font-extrabold text-teal-700 transition hover:bg-teal-100/80 active:scale-95 disabled:opacity-60"
+                              >
+                                <Brain size={13} />
+                                {insightLoadingFor === emp.username ? "Generating…" : "View AI Context"}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              )}
+
+              {/* ════════ USER PROFILE TAB ════════ */}
+              {activeTab === "userProfile" && (
+                <div className="space-y-6 max-w-4xl">
+
+                  {/* Profile Hero Card */}
+                  <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+                    <div className="flex flex-col sm:flex-row items-center sm:items-start gap-6">
+                      {/* Avatar */}
+                      <div className="relative shrink-0">
+                        <div className="h-24 w-24 rounded-2xl bg-gradient-to-br from-teal-500 to-teal-700 text-white font-extrabold text-3xl flex items-center justify-center shadow-lg shadow-teal-500/30">
+                          HR
+                        </div>
+                        <span className="absolute -bottom-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 ring-2 ring-white">
+                          <span className="h-2 w-2 rounded-full bg-white" />
+                        </span>
+                      </div>
+
+                      {/* Info */}
+                      <div className="flex-1 text-center sm:text-left">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 justify-center sm:justify-start">
+                          <h3 className="text-2xl font-extrabold text-slate-900">HR Administrator</h3>
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-100 border border-teal-200 px-3 py-0.5 text-[10px] font-extrabold text-teal-800">
+                            <Shield size={10} />
+                            Admin Access
+                          </span>
+                        </div>
+                        <p className="text-sm text-slate-400 mt-1 font-medium">PulseAI HRBP Platform · HR Dashboard</p>
+
+                        <div className="mt-4 flex flex-wrap gap-3 justify-center sm:justify-start">
+                          <div className="flex items-center gap-1.5 rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">
+                            <Clock size={12} className="text-slate-400" />
+                            Session started today
+                          </div>
+                          <div className="flex items-center gap-1.5 rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">
+                            <Activity size={12} className="text-teal-500" />
+                            System Online
+                          </div>
+                          <div className="flex items-center gap-1.5 rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">
+                            <Users size={12} className="text-slate-400" />
+                            {totalEmployees} Employees Monitored
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Stats Grid */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                    {[
+                      { label: "Total Pulses Collected", value: analytics?.totalResponses ?? 0, icon: <Zap size={18} />, color: "bg-sky-50 text-sky-500 border-sky-100" },
+                      { label: "Active Employees", value: analytics?.participationRate ?? 0, icon: <Users size={18} />, color: "bg-teal-50 text-teal-600 border-teal-100" },
+                      { label: "Questions in Bank", value: questions.length, icon: <HelpCircle size={18} />, color: "bg-violet-50 text-violet-600 border-violet-100" },
+                      { label: "Needing HR Attention", value: analytics?.moodDistribution.needsAttention ?? 0, icon: <AlertTriangle size={18} />, color: "bg-rose-50 text-rose-500 border-rose-100" }
+                    ].map(({ label, value, icon, color }) => (
+                      <div key={label} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                        <div className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border ${color} mb-3`}>
+                          {icon}
+                        </div>
+                        <p className="text-2xl font-extrabold text-slate-900">{value}</p>
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mt-0.5">{label}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Two column: Org Sentiment + System Info */}
+                  <div className="grid gap-6 lg:grid-cols-2">
+                    {/* Org sentiment summary */}
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+                      <h4 className="text-sm font-extrabold text-slate-900 mb-4">Organization Sentiment Summary</h4>
+                      <div className="space-y-4">
+                        {[
+                          { label: "Happy & Thriving", count: analytics?.moodDistribution.happy ?? 0, color: "bg-emerald-500", light: "bg-emerald-100", text: "text-emerald-700" },
+                          { label: "Under Pressure", count: analytics?.moodDistribution.underPressure ?? 0, color: "bg-amber-500", light: "bg-amber-100", text: "text-amber-700" },
+                          { label: "Needs HR Attention", count: analytics?.moodDistribution.needsAttention ?? 0, color: "bg-rose-500", light: "bg-rose-100", text: "text-rose-700" }
+                        ].map(({ label, count, color, light, text }) => (
+                          <div key={label} className="space-y-1.5">
+                            <div className="flex justify-between text-xs">
+                              <span className={`font-bold ${text}`}>{label}</span>
+                              <span className="font-bold text-slate-700">{count} <span className="font-normal text-slate-400">({totalEmployees > 0 ? Math.round((count / totalEmployees) * 100) : 0}%)</span></span>
+                            </div>
+                            <div className={`h-2 w-full rounded-full ${light} overflow-hidden`}>
+                              <div className={`h-full rounded-full ${color} transition-all duration-700`}
+                                style={{ width: `${totalEmployees > 0 ? (count / totalEmployees) * 100 : 0}%` }} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* System & Access Info */}
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+                      <h4 className="text-sm font-extrabold text-slate-900 mb-4">System & Access Information</h4>
+                      <div className="space-y-3">
+                        {[
+                          { label: "Role", value: "HR Business Partner (Admin)" },
+                          { label: "Platform", value: "PulseAI Workstation Intelligence" },
+                          { label: "API Endpoint", value: "http://localhost:5000/api" },
+                          { label: "Active Question", value: analytics?.activeQuestion ? `"${analytics.activeQuestion.text.slice(0, 40)}…"` : "None deployed" },
+                          { label: "Last Refresh", value: lastRefreshed ? lastRefreshed.toLocaleTimeString() : "—" },
+                          { label: "Dashboard Version", value: "v1.0 · PulseAI" }
+                        ].map(({ label, value }) => (
+                          <div key={label} className="flex items-start justify-between gap-4 py-2 border-b border-slate-50 last:border-0">
+                            <span className="text-xs font-bold text-slate-400 shrink-0">{label}</span>
+                            <span className="text-xs font-semibold text-slate-700 text-right">{value}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Category Performance Panel */}
+                  <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+                    <h4 className="text-sm font-extrabold text-slate-900 mb-1">Category Sentiment Overview</h4>
+                    <p className="text-xs text-slate-400 mb-5">Average score per pulse category across all employees</p>
+                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                      {analytics && Object.entries(analytics.categoryAverages).map(([cat, score]) => {
+                        const pct = (score / 4.0) * 100;
+                        const color = score >= 3.2 ? "bg-emerald-500" : score >= 2.0 ? "bg-amber-500" : "bg-rose-500";
+                        const textColor = score >= 3.2 ? "text-emerald-600" : score >= 2.0 ? "text-amber-600" : "text-rose-600";
+                        return (
+                          <div key={cat} className="rounded-xl border border-slate-100 bg-slate-50/60 p-4 space-y-2">
+                            <div className="flex items-center gap-1.5">
+                              <span>{CATEGORY_ICONS[cat] ?? "📊"}</span>
+                              <span className="text-xs font-bold text-slate-700 truncate">{cat}</span>
+                            </div>
+                            <div className="relative h-2 w-full rounded-full bg-slate-200 overflow-hidden">
+                              <div className={`absolute inset-y-0 left-0 rounded-full ${color} transition-all duration-700`} style={{ width: `${pct}%` }} />
+                            </div>
+                            <p className={`text-sm font-extrabold ${textColor}`}>{score > 0 ? `${score.toFixed(1)} / 4.0` : "No data"}</p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                 </div>
               )}
             </>
