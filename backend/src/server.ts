@@ -15,7 +15,9 @@ import {
   getTodayResponseCount,
   getEmployeeInsightContext,
   getCachedEmployeeInsight,
-  saveEmployeeInsight
+  saveEmployeeInsight,
+  getEmployeeTemporalAnalysis,
+  markHrbpEngagement
 } from "./database.js";
 import { generateEmployeeInsight } from "./aiInsight.js";
 import type { ChatMessage } from "./types.js";
@@ -227,6 +229,42 @@ app.get("/api/employees/:username/context", async (req, res) => {
     res.json(context);
   } catch (error: any) {
     console.error("Error fetching employee context:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 7d. Get employee temporal analysis: 60-day comparison + lifetime trend
+app.get("/api/employees/:username/temporal-analysis", async (req, res) => {
+  try {
+    const username = decodeURIComponent(req.params.username);
+    if (!username) {
+      return res.status(400).json({ error: "Missing username" });
+    }
+
+    const analysis = await getEmployeeTemporalAnalysis(username);
+    if (!analysis) {
+      return res.status(404).json({ error: "No response history found for this employee" });
+    }
+
+    res.json(analysis);
+  } catch (error: any) {
+    console.error("Error fetching temporal analysis:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 7e. Mark HRBP engagement for an employee
+app.post("/api/employees/:username/engage", async (req, res) => {
+  try {
+    const username = decodeURIComponent(req.params.username);
+    if (!username) {
+      return res.status(400).json({ error: "Missing username" });
+    }
+
+    await markHrbpEngagement(username);
+    res.json({ message: "Engagement logged successfully" });
+  } catch (error: any) {
+    console.error("Error marking engagement:", error);
     res.status(500).json({ error: error.message });
   }
 });

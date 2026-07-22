@@ -48,6 +48,7 @@ export interface EmployeeAnalytics {
   responseCount: number;
   status: "Happy" | "Under Pressure" | "Needs HR Attention";
   lastResponseAt: string;
+  lastEngagementAt?: string | null;
 }
 
 export interface DashboardAnalytics {
@@ -81,6 +82,7 @@ export interface EmployeeInsightContext {
   averageScore: number;
   responseCount: number;
   lastResponseAt: string;
+  lastEngagementAt?: string | null;
   categoryAverages: Record<string, number>;
   recentResponses: EmployeeInsightResponse[];
 }
@@ -96,4 +98,30 @@ export interface EmployeeAiInsight {
   conversationQuestions: string[];
   generatedAt: string;
   model: string;
+}
+
+export interface CategoryPeriodScore {
+  category: string;
+  currentScore: number;     // avg score for responses in last 60 days
+  previousScore: number;    // avg score for same questions answered >60 days ago
+  trend: "improved" | "degraded" | "same" | "insufficient_data";
+  currentCount: number;     // number of responses in current period
+  previousCount: number;    // number of responses in previous period
+}
+
+export interface WeeklyTrendPoint {
+  period: string;           // e.g. "2025-W18" or "2025-06"
+  label: string;            // human-readable label e.g. "Jun 2025"
+  averageScore: number;
+  responseCount: number;
+}
+
+export interface EmployeeTemporalAnalysis {
+  username: string;
+  periodComparison: CategoryPeriodScore[];
+  lifetimeTrend: WeeklyTrendPoint[];
+  overallCurrentScore: number;
+  overallPreviousScore: number;
+  overallTrend: "improved" | "degraded" | "same" | "insufficient_data";
+  hasSufficientHistory: boolean; // true if there are responses in both periods
 }

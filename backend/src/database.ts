@@ -11,7 +11,10 @@ import type {
   QuestionCategory,
   EmployeeAiInsight,
   EmployeeInsightContext,
-  EmployeeInsightResponse
+  EmployeeInsightResponse,
+  CategoryPeriodScore,
+  WeeklyTrendPoint,
+  EmployeeTemporalAnalysis
 } from "./types.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -90,6 +93,14 @@ async function initializeDatabase(db: Database): Promise<void> {
       insight_json TEXT NOT NULL,
       model TEXT NOT NULL,
       generated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS hrbp_engagements (
+      username TEXT PRIMARY KEY,
+      engaged_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      notes TEXT
     )
   `);
 
@@ -457,11 +468,14 @@ export async function getActiveQuestion(
     : "";
 
   if (username) {
-    // Get a random question that the user has not answered yet
+    // Get a random question the user has NOT answered within the last 60 days.
+    // After 60 days, the same question resurfaces for a fresh periodic evaluation.
     const unansweredQ = await db.get<Question>(`
       SELECT q.* FROM questions q
       WHERE q.id NOT IN (
-        SELECT question_id FROM responses WHERE username = ?
+        SELECT question_id FROM responses
+        WHERE username = ?
+          AND answered_at >= datetime('now', '-60 days')
       )
       ${exclusionClause}
       ORDER BY RANDOM()
@@ -472,16 +486,19 @@ export async function getActiveQuestion(
       return unansweredQ;
     }
 
-    // If they have answered absolutely everything, return a random question
-    // so they can keep using/testing the widget.
+    // Fallback: if all questions were answered within the last 60 days (very active user),
+    // return the question whose cooldown expires soonest.
     const fallbackClause = exclusions.length > 0
-      ? `WHERE id NOT IN (${exclusions.map(() => "?").join(", ")})`
+      ? `AND id NOT IN (${exclusions.map(() => "?").join(", ")})`
       : "";
-    const randomQ = await db.get<Question>(
-      `SELECT * FROM questions ${fallbackClause} ORDER BY RANDOM() LIMIT 1`,
-      exclusions
-    );
-    return randomQ || null;
+    const fallbackQ = await db.get<Question>(`
+      SELECT q.* FROM questions q
+      LEFT JOIN responses r ON r.question_id = q.id AND r.username = ?
+      WHERE 1=1 ${fallbackClause}
+      ORDER BY r.answered_at ASC
+      LIMIT 1
+    `, [username, ...exclusions]);
+    return fallbackQ || null;
   }
 
   const q = await db.get<Question>("SELECT * FROM questions WHERE is_active = 1 LIMIT 1");
@@ -577,20 +594,22 @@ export async function getAnalytics(): Promise<DashboardAnalytics> {
 
   // Get all user scores (we calculate the score for each option: option 1 = 4pts, 2 = 3pts, 3 = 2pts, 4 = 1pt)
   // We'll calculate the average score per user
-  const userAverages = await db.all<{ username: string; avg_score: number; resp_count: number; last_date: string }[]>(`
+  const userAverages = await db.all<{ username: string; avg_score: number; resp_count: number; last_date: string; last_engagement_at: string | null }[]>(`
     SELECT
-      username,
+      r.username,
       AVG(CASE
-        WHEN selected_option = 1 THEN 4.0
-        WHEN selected_option = 2 THEN 3.0
-        WHEN selected_option = 3 THEN 2.0
-        WHEN selected_option = 4 THEN 1.0
+        WHEN r.selected_option = 1 THEN 4.0
+        WHEN r.selected_option = 2 THEN 3.0
+        WHEN r.selected_option = 3 THEN 2.0
+        WHEN r.selected_option = 4 THEN 1.0
         ELSE 0.0
       END) as avg_score,
-      COUNT(*) as resp_count,
-      MAX(answered_at) as last_date
-    FROM responses
-    GROUP BY username
+      COUNT(r.id) as resp_count,
+      MAX(r.answered_at) as last_date,
+      he.engaged_at as last_engagement_at
+    FROM responses r
+    LEFT JOIN hrbp_engagements he ON r.username = he.username
+    GROUP BY r.username
   `);
 
   // To check if they need immediate attention: we also want to know if their *most recent* response was a critical option (selected_option = 4)
@@ -627,7 +646,8 @@ export async function getAnalytics(): Promise<DashboardAnalytics> {
       averageScore: Math.round(row.avg_score * 10) / 10,
       responseCount: row.resp_count,
       status,
-      lastResponseAt: row.last_date
+      lastResponseAt: row.last_date,
+      lastEngagementAt: row.last_engagement_at
     };
   });
 
@@ -815,6 +835,7 @@ export async function getEmployeeInsightContext(username: string): Promise<Emplo
     averageScore: employee.averageScore,
     responseCount: employee.responseCount,
     lastResponseAt: employee.lastResponseAt,
+    lastEngagementAt: employee.lastEngagementAt,
     categoryAverages,
     recentResponses
   };
@@ -835,5 +856,169 @@ export async function saveEmployeeInsight(insight: EmployeeAiInsight): Promise<v
     `INSERT OR REPLACE INTO employee_ai_insights (username, insight_json, model, generated_at)
      VALUES (?, ?, ?, ?)`,
     [insight.username, JSON.stringify(insight), insight.model, insight.generatedAt]
+  );
+}
+
+/**
+ * Returns temporal analysis for an employee:
+ * 1. Per-category comparison between the current 60-day period and the prior period.
+ * 2. Lifetime week-by-week trend of their overall average wellness score.
+ */
+export async function getEmployeeTemporalAnalysis(
+  username: string
+): Promise<EmployeeTemporalAnalysis | null> {
+  const db = await getDatabase();
+
+  // ── 1. 60-Day Period Comparison (per category) ───────────────────────────────
+  //
+  // For each category, compute the average score from:
+  //   - current period: answered_at >= 60 days ago
+  //   - previous period: answered_at < 60 days ago
+  //
+  // We match on question_id so we compare the exact same questions across periods.
+
+  const periodRows = await db.all<{
+    category: string;
+    current_score: number | null;
+    current_count: number;
+    previous_score: number | null;
+    previous_count: number;
+  }[]>(`
+    SELECT
+      q.category,
+      AVG(CASE
+        WHEN r.answered_at >= datetime('now', '-60 days')
+          THEN CASE
+            WHEN r.selected_option = 1 THEN 4.0
+            WHEN r.selected_option = 2 THEN 3.0
+            WHEN r.selected_option = 3 THEN 2.0
+            WHEN r.selected_option = 4 THEN 1.0
+          END
+        ELSE NULL
+      END) AS current_score,
+      COUNT(CASE WHEN r.answered_at >= datetime('now', '-60 days') THEN 1 END) AS current_count,
+      AVG(CASE
+        WHEN r.answered_at < datetime('now', '-60 days')
+          THEN CASE
+            WHEN r.selected_option = 1 THEN 4.0
+            WHEN r.selected_option = 2 THEN 3.0
+            WHEN r.selected_option = 3 THEN 2.0
+            WHEN r.selected_option = 4 THEN 1.0
+          END
+        ELSE NULL
+      END) AS previous_score,
+      COUNT(CASE WHEN r.answered_at < datetime('now', '-60 days') THEN 1 END) AS previous_count
+    FROM responses r
+    JOIN questions q ON r.question_id = q.id
+    WHERE r.username = ?
+    GROUP BY q.category
+    ORDER BY q.category
+  `, [username]);
+
+  if (periodRows.length === 0) return null;
+
+  const THRESHOLD = 0.15; // min difference to count as improved/degraded
+
+  const periodComparison: CategoryPeriodScore[] = periodRows.map((row) => {
+    const cur = row.current_score !== null ? Math.round(row.current_score * 100) / 100 : 0;
+    const prev = row.previous_score !== null ? Math.round(row.previous_score * 100) / 100 : 0;
+    const hasCurrentData = row.current_count > 0;
+    const hasPreviousData = row.previous_count > 0;
+
+    let trend: CategoryPeriodScore["trend"] = "insufficient_data";
+    if (hasCurrentData && hasPreviousData) {
+      const diff = cur - prev;
+      if (diff > THRESHOLD) trend = "improved";
+      else if (diff < -THRESHOLD) trend = "degraded";
+      else trend = "same";
+    }
+
+    return {
+      category: row.category,
+      currentScore: cur,
+      previousScore: prev,
+      trend,
+      currentCount: row.current_count,
+      previousCount: row.previous_count
+    };
+  });
+
+  // ── 2. Lifetime Trend (monthly grouping) ────────────────────────────────────
+  const trendRows = await db.all<{
+    period: string;
+    avg_score: number;
+    resp_count: number;
+  }[]>(`
+    SELECT
+      strftime('%Y-%m', r.answered_at) AS period,
+      AVG(CASE
+        WHEN r.selected_option = 1 THEN 4.0
+        WHEN r.selected_option = 2 THEN 3.0
+        WHEN r.selected_option = 3 THEN 2.0
+        WHEN r.selected_option = 4 THEN 1.0
+        ELSE 0.0
+      END) AS avg_score,
+      COUNT(*) AS resp_count
+    FROM responses r
+    WHERE r.username = ?
+    GROUP BY period
+    ORDER BY period ASC
+  `, [username]);
+
+  const MONTH_LABELS: Record<string, string> = {
+    "01": "Jan", "02": "Feb", "03": "Mar", "04": "Apr",
+    "05": "May", "06": "Jun", "07": "Jul", "08": "Aug",
+    "09": "Sep", "10": "Oct", "11": "Nov", "12": "Dec"
+  };
+
+  const lifetimeTrend: WeeklyTrendPoint[] = trendRows.map((row) => {
+    const [year, month] = row.period.split("-");
+    const label = `${MONTH_LABELS[month] ?? month} ${year}`;
+    return {
+      period: row.period,
+      label,
+      averageScore: Math.round(row.avg_score * 100) / 100,
+      responseCount: row.resp_count
+    };
+  });
+
+  // ── 3. Overall trend ────────────────────────────────────────────────────────
+  const overallCurrent = periodComparison
+    .filter((c) => c.currentCount > 0)
+    .reduce((sum, c, _, arr) => sum + c.currentScore / arr.length, 0);
+  const overallPrevious = periodComparison
+    .filter((c) => c.previousCount > 0)
+    .reduce((sum, c, _, arr) => sum + c.previousScore / arr.length, 0);
+
+  const hasSufficientHistory =
+    periodComparison.some((c) => c.currentCount > 0) &&
+    periodComparison.some((c) => c.previousCount > 0);
+
+  let overallTrend: EmployeeTemporalAnalysis["overallTrend"] = "insufficient_data";
+  if (hasSufficientHistory) {
+    const diff = overallCurrent - overallPrevious;
+    if (diff > THRESHOLD) overallTrend = "improved";
+    else if (diff < -THRESHOLD) overallTrend = "degraded";
+    else overallTrend = "same";
+  }
+
+  return {
+    username,
+    periodComparison,
+    lifetimeTrend,
+    overallCurrentScore: Math.round(overallCurrent * 100) / 100,
+    overallPreviousScore: Math.round(overallPrevious * 100) / 100,
+    overallTrend,
+    hasSufficientHistory
+  };
+}
+
+export async function markHrbpEngagement(username: string, notes?: string): Promise<void> {
+  const db = await getDatabase();
+  await db.run(
+    `INSERT INTO hrbp_engagements (username, engaged_at, notes)
+     VALUES (?, CURRENT_TIMESTAMP, ?)
+     ON CONFLICT(username) DO UPDATE SET engaged_at = CURRENT_TIMESTAMP, notes = excluded.notes`,
+    [username, notes || null]
   );
 }

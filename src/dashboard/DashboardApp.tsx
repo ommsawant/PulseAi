@@ -50,6 +50,7 @@ interface EmployeeAnalytics {
   responseCount: number;
   status: "Happy" | "Under Pressure" | "Needs HR Attention";
   lastResponseAt: string;
+  lastEngagementAt?: string | null;
 }
 
 interface DashboardAnalytics {
@@ -182,14 +183,221 @@ interface EmployeeInsightContext {
   averageScore: number;
   responseCount: number;
   lastResponseAt: string;
+  lastEngagementAt?: string | null;
   categoryAverages: Record<string, number>;
   recentResponses: EmployeeInsightResponse[];
+}
+
+interface CategoryPeriodScore {
+  category: string;
+  currentScore: number;
+  previousScore: number;
+  trend: "improved" | "degraded" | "same" | "insufficient_data";
+  currentCount: number;
+  previousCount: number;
+}
+
+interface WeeklyTrendPoint {
+  period: string;
+  label: string;
+  averageScore: number;
+  responseCount: number;
+}
+
+interface EmployeeTemporalAnalysis {
+  username: string;
+  periodComparison: CategoryPeriodScore[];
+  lifetimeTrend: WeeklyTrendPoint[];
+  overallCurrentScore: number;
+  overallPreviousScore: number;
+  overallTrend: "improved" | "degraded" | "same" | "insufficient_data";
+  hasSufficientHistory: boolean;
+}
+
+// ── Trend Arrow Badge ─────────────────────────────────────────────────────
+function TrendBadge({ trend }: { trend: CategoryPeriodScore["trend"] }) {
+  if (trend === "improved") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 border border-emerald-200 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700">
+        <TrendingUp size={10} /> Improved
+      </span>
+    );
+  }
+  if (trend === "degraded") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 border border-rose-200 px-2 py-0.5 text-[10px] font-extrabold text-rose-700">
+        <TrendingDown size={10} /> Degraded
+      </span>
+    );
+  }
+  if (trend === "same") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 text-[10px] font-extrabold text-slate-600">
+        ➖ Stable
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-600">
+      ⏳ New Data
+    </span>
+  );
+}
+
+// ── SVG Lifetime Trend Line Chart ─────────────────────────────────────────
+function LifetimeTrendChart({ data }: { data: WeeklyTrendPoint[] }) {
+  const [tooltip, setTooltip] = useState<{ x: number; y: number; point: WeeklyTrendPoint } | null>(null);
+
+  if (data.length < 2) {
+    return (
+      <div className="flex flex-col items-center justify-center py-10 text-center">
+        <span className="text-3xl">📊</span>
+        <p className="mt-2 text-xs font-semibold text-slate-400">Not enough history yet</p>
+        <p className="text-[10px] text-slate-300 mt-1">Needs responses across at least 2 months</p>
+      </div>
+    );
+  }
+
+  const W = 560;
+  const H = 160;
+  const PAD = { top: 16, right: 20, bottom: 30, left: 36 };
+  const chartW = W - PAD.left - PAD.right;
+  const chartH = H - PAD.top - PAD.bottom;
+
+  const minScore = 1;
+  const maxScore = 4;
+
+  const xStep = chartW / (data.length - 1);
+  const toX = (i: number) => PAD.left + i * xStep;
+  const toY = (score: number) =>
+    PAD.top + chartH - ((score - minScore) / (maxScore - minScore)) * chartH;
+
+  // Build polyline points
+  const points = data.map((d, i) => `${toX(i)},${toY(d.averageScore)}`).join(" ");
+
+  // Build filled area path
+  const areaPath = [
+    `M ${toX(0)},${toY(data[0].averageScore)}`,
+    ...data.slice(1).map((d, i) => `L ${toX(i + 1)},${toY(d.averageScore)}`),
+    `L ${toX(data.length - 1)},${PAD.top + chartH}`,
+    `L ${toX(0)},${PAD.top + chartH}`,
+    "Z"
+  ].join(" ");
+
+  // Color zones (horizontal bands)
+  const greenY = toY(3.2);
+  const amberY = toY(2.0);
+
+  // Y-axis labels
+  const yLabels = [1, 2, 3, 4];
+
+  return (
+    <div className="relative w-full overflow-x-auto">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        width="100%"
+        style={{ display: "block", minWidth: 300, maxWidth: "100%" }}
+        onMouseLeave={() => setTooltip(null)}
+      >
+        {/* Color zone bands */}
+        <rect x={PAD.left} y={PAD.top} width={chartW} height={greenY - PAD.top}
+          fill="#d1fae5" fillOpacity={0.35} />
+        <rect x={PAD.left} y={greenY} width={chartW} height={amberY - greenY}
+          fill="#fef3c7" fillOpacity={0.35} />
+        <rect x={PAD.left} y={amberY} width={chartW} height={PAD.top + chartH - amberY}
+          fill="#fee2e2" fillOpacity={0.35} />
+
+        {/* Grid lines */}
+        {yLabels.map((v) => (
+          <g key={v}>
+            <line
+              x1={PAD.left} x2={PAD.left + chartW}
+              y1={toY(v)} y2={toY(v)}
+              stroke="#e2e8f0" strokeWidth={1} strokeDasharray="4 3"
+            />
+            <text x={PAD.left - 6} y={toY(v)} textAnchor="end" dominantBaseline="middle"
+              fontSize={9} fill="#94a3b8" fontWeight={600}>
+              {v}
+            </text>
+          </g>
+        ))}
+
+        {/* Area fill */}
+        <path d={areaPath} fill="url(#trendGrad)" opacity={0.5} />
+        <defs>
+          <linearGradient id="trendGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#14b8a6" stopOpacity={0.5} />
+            <stop offset="100%" stopColor="#14b8a6" stopOpacity={0} />
+          </linearGradient>
+        </defs>
+
+        {/* Line */}
+        <polyline
+          points={points}
+          fill="none"
+          stroke="#0d9488"
+          strokeWidth={2.5}
+          strokeLinejoin="round"
+          strokeLinecap="round"
+        />
+
+        {/* Data points + hover targets */}
+        {data.map((d, i) => {
+          const cx = toX(i);
+          const cy = toY(d.averageScore);
+          const dotColor = d.averageScore >= 3.2 ? "#10b981" : d.averageScore >= 2.0 ? "#f59e0b" : "#ef4444";
+          return (
+            <g key={d.period}>
+              <circle cx={cx} cy={cy} r={14} fill="transparent"
+                onMouseEnter={() => setTooltip({ x: cx, y: cy, point: d })} />
+              <circle cx={cx} cy={cy} r={4} fill={dotColor} stroke="white" strokeWidth={2} />
+            </g>
+          );
+        })}
+
+        {/* X-axis labels — show every other if too many */}
+        {data.map((d, i) => {
+          const show = data.length <= 8 || i % Math.ceil(data.length / 8) === 0 || i === data.length - 1;
+          if (!show) return null;
+          return (
+            <text key={d.period} x={toX(i)} y={H - 6} textAnchor="middle"
+              fontSize={8.5} fill="#94a3b8" fontWeight={600}>
+              {d.label}
+            </text>
+          );
+        })}
+
+        {/* Threshold labels */}
+        <text x={PAD.left + chartW + 3} y={greenY} fontSize={7.5} fill="#10b981" fontWeight={700} dominantBaseline="middle">3.2</text>
+        <text x={PAD.left + chartW + 3} y={amberY} fontSize={7.5} fill="#f59e0b" fontWeight={700} dominantBaseline="middle">2.0</text>
+      </svg>
+
+      {/* Tooltip */}
+      {tooltip && (
+        <div
+          className="pointer-events-none absolute z-10 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-xl text-xs"
+          style={{
+            left: `${(tooltip.x / W) * 100}%`,
+            top: `${(tooltip.y / H) * 100}%`,
+            transform: "translate(-50%, -130%)"
+          }}
+        >
+          <p className="font-extrabold text-slate-800">{tooltip.point.label}</p>
+          <p className="text-slate-500 mt-0.5">
+            Score: <span className="font-bold text-teal-700">{tooltip.point.averageScore.toFixed(2)} / 4.0</span>
+          </p>
+          <p className="text-slate-400 text-[10px]">{tooltip.point.responseCount} response{tooltip.point.responseCount !== 1 ? "s" : ""}</p>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function EmployeeReportView({
   employee,
   context,
   insight,
+  temporal,
   isLoading,
   error,
   onClose,
@@ -198,12 +406,33 @@ function EmployeeReportView({
   employee: EmployeeAnalytics;
   context: EmployeeInsightContext | null;
   insight: EmployeeAiInsight | null;
+  temporal: EmployeeTemporalAnalysis | null;
   isLoading: boolean;
   error: string | null;
   onClose: () => void;
   onRefresh: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [isMarkingEngagement, setIsMarkingEngagement] = useState(false);
+
+  const handleMarkEngagement = async () => {
+    setIsMarkingEngagement(true);
+    try {
+      // Use API_BASE which points to port 5000
+      const res = await fetch(`${API_BASE}/employees/${encodeURIComponent(employee.username)}/engage`, {
+        method: "POST"
+      });
+      if (!res.ok) {
+        throw new Error("Failed to mark engagement");
+      }
+      onRefresh(); // Refresh data to show new timestamp
+    } catch (err) {
+      console.error(err);
+      alert("Could not mark engagement.");
+    } finally {
+      setIsMarkingEngagement(false);
+    }
+  };
 
   const handleCopyQuestions = () => {
     if (!insight) return;
@@ -328,6 +557,22 @@ function EmployeeReportView({
             <span className="text-[10px] font-semibold text-slate-400">
               Insight Model: {insight.model}
             </span>
+          )}
+          {context?.lastEngagementAt ? (
+            <span className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700">
+              <CheckCircle2 size={14} />
+              Last checked on {new Date(context.lastEngagementAt).toLocaleDateString()}
+            </span>
+          ) : (
+            <button
+              className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-2 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100/80 active:scale-95 disabled:opacity-50"
+              onClick={handleMarkEngagement}
+              disabled={isMarkingEngagement}
+              type="button"
+            >
+              <CheckCircle2 size={14} />
+              {isMarkingEngagement ? "Marking..." : "Mark 1:1 Complete"}
+            </button>
           )}
           <button
             className="rounded-xl border border-teal-200 bg-teal-50/60 px-4 py-2 text-xs font-bold text-teal-700 transition hover:bg-teal-100/80 active:scale-95"
@@ -497,6 +742,107 @@ function EmployeeReportView({
         </div>
       </div>
 
+      {/* ══ 60-Day Category Comparison Card ══════════════════════════════ */}
+      {temporal && (
+        <div className="rounded-2xl border border-indigo-200 bg-white shadow-sm overflow-hidden">
+          <div className="flex items-center justify-between border-b border-indigo-100 px-6 py-4 bg-gradient-to-r from-indigo-50 to-slate-50">
+            <div className="flex items-center gap-2">
+              <span className="text-base">📈</span>
+              <h4 className="text-sm font-extrabold text-slate-800 tracking-tight">60-Day Period Comparison</h4>
+              <span className="text-[10px] text-slate-400 font-medium">(Previous vs Current cycle)</span>
+            </div>
+            {/* Overall trend badge */}
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Overall:</span>
+              <TrendBadge trend={temporal.overallTrend} />
+            </div>
+          </div>
+
+          {!temporal.hasSufficientHistory ? (
+            <div className="flex flex-col items-center justify-center py-10 text-center px-6">
+              <span className="text-3xl">🕐</span>
+              <p className="mt-3 text-sm font-bold text-slate-600">Not enough history for comparison</p>
+              <p className="mt-1 text-xs text-slate-400 max-w-xs">
+                Comparison data will appear once this employee has responded to the same questions in two separate 60-day windows.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {temporal.periodComparison.map((cat) => {
+                const prevPct = (cat.previousScore / 4) * 100;
+                const curPct = (cat.currentScore / 4) * 100;
+                const prevColor = cat.previousScore >= 3.2 ? "bg-emerald-400" : cat.previousScore >= 2.0 ? "bg-amber-400" : "bg-rose-400";
+                const curColor = cat.currentScore >= 3.2 ? "bg-emerald-500" : cat.currentScore >= 2.0 ? "bg-amber-500" : "bg-rose-500";
+                return (
+                  <div key={cat.category} className="px-6 py-4 hover:bg-slate-50/60 transition">
+                    <div className="flex items-center justify-between mb-2.5">
+                      <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                        <span>{CATEGORY_ICONS[cat.category] ?? "📊"}</span>
+                        <span>{cat.category}</span>
+                      </span>
+                      <TrendBadge trend={cat.trend} />
+                    </div>
+                    <div className="space-y-1.5">
+                      {/* Previous bar */}
+                      <div className="flex items-center gap-3">
+                        <span className="w-20 text-right text-[10px] font-semibold text-slate-400 shrink-0">Before 60d</span>
+                        <div className="relative h-2 flex-1 overflow-hidden rounded-full bg-slate-100">
+                          <div
+                            className={`absolute inset-y-0 left-0 rounded-full transition-all duration-700 ${prevColor} opacity-60`}
+                            style={{ width: cat.previousCount > 0 ? `${prevPct}%` : "0%" }}
+                          />
+                        </div>
+                        <span className={`w-10 text-right text-[10px] font-bold shrink-0 ${
+                          cat.previousCount > 0 ? "text-slate-600" : "text-slate-300"
+                        }`}>
+                          {cat.previousCount > 0 ? `${cat.previousScore.toFixed(1)}` : "—"}
+                        </span>
+                      </div>
+                      {/* Current bar */}
+                      <div className="flex items-center gap-3">
+                        <span className="w-20 text-right text-[10px] font-semibold text-teal-600 shrink-0">Last 60d</span>
+                        <div className="relative h-2 flex-1 overflow-hidden rounded-full bg-slate-100">
+                          <div
+                            className={`absolute inset-y-0 left-0 rounded-full transition-all duration-700 ${curColor}`}
+                            style={{ width: cat.currentCount > 0 ? `${curPct}%` : "0%" }}
+                          />
+                        </div>
+                        <span className={`w-10 text-right text-[10px] font-bold shrink-0 ${
+                          cat.currentCount > 0 ? "text-teal-700" : "text-slate-300"
+                        }`}>
+                          {cat.currentCount > 0 ? `${cat.currentScore.toFixed(1)}` : "—"}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ══ Lifetime Wellness Trend Chart ══════════════════════════════════ */}
+      {temporal && (
+        <div className="rounded-2xl border border-teal-200 bg-white shadow-sm overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-teal-100 px-6 py-4 bg-gradient-to-r from-teal-50 to-slate-50">
+            <span className="text-base">📉</span>
+            <h4 className="text-sm font-extrabold text-slate-800 tracking-tight">Lifetime Wellness Trend</h4>
+            <span className="text-[10px] text-slate-400 font-medium">(Monthly average score)</span>
+            {temporal.lifetimeTrend.length >= 2 && (
+              <div className="ml-auto flex items-center gap-3 text-[10px] font-semibold">
+                <span className="flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400"></span>Thriving ≥3.2</span>
+                <span className="flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-full bg-amber-400"></span>Pressure 2–3.2</span>
+                <span className="flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-400"></span>At Risk &lt;2</span>
+              </div>
+            )}
+          </div>
+          <div className="px-6 py-5">
+            <LifetimeTrendChart data={temporal.lifetimeTrend} />
+          </div>
+        </div>
+      )}
+
       {/* ── Bottom Section: Recent Pulse Survey Logs ────── */}
       {context && context.recentResponses.length > 0 && (
         <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
@@ -576,6 +922,7 @@ export function DashboardApp() {
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
   const [selectedInsight, setSelectedInsight] = useState<EmployeeAiInsight | null>(null);
   const [selectedContext, setSelectedContext] = useState<EmployeeInsightContext | null>(null);
+  const [selectedTemporal, setSelectedTemporal] = useState<EmployeeTemporalAnalysis | null>(null);
   const [insightEmployee, setInsightEmployee] = useState<EmployeeAnalytics | null>(null);
   const [insightLoadingFor, setInsightLoadingFor] = useState<string | null>(null);
   const [insightError, setInsightError] = useState<string | null>(null);
@@ -671,13 +1018,15 @@ export function DashboardApp() {
     setInsightEmployee(employee);
     setSelectedInsight(null);
     setSelectedContext(null);
+    setSelectedTemporal(null);
     setInsightError(null);
     setInsightLoadingFor(employee.username);
 
     try {
-      const [insightRes, contextRes] = await Promise.all([
+      const [insightRes, contextRes, temporalRes] = await Promise.all([
         fetch(`${API_BASE}/employees/${encodeURIComponent(employee.username)}/insight${refresh ? "?refresh=true" : ""}`),
-        fetch(`${API_BASE}/employees/${encodeURIComponent(employee.username)}/context`)
+        fetch(`${API_BASE}/employees/${encodeURIComponent(employee.username)}/context`),
+        fetch(`${API_BASE}/employees/${encodeURIComponent(employee.username)}/temporal-analysis`)
       ]);
 
       const insightData = await insightRes.json();
@@ -690,8 +1039,12 @@ export function DashboardApp() {
         throw new Error(contextData.error || "Failed to load employee history data");
       }
 
+      // Temporal analysis is best-effort — if it fails, we still show the rest
+      const temporalData = temporalRes.ok ? await temporalRes.json() : null;
+
       setSelectedInsight(insightData);
       setSelectedContext(contextData);
+      setSelectedTemporal(temporalData);
     } catch (err: any) {
       setInsightError(err.message || "Failed to generate employee report");
     } finally {
@@ -867,12 +1220,14 @@ export function DashboardApp() {
                     employee={insightEmployee}
                     context={selectedContext}
                     insight={selectedInsight}
+                    temporal={selectedTemporal}
                     isLoading={insightLoadingFor === insightEmployee.username}
                     error={insightError}
                     onClose={() => {
                       setInsightEmployee(null);
                       setSelectedInsight(null);
                       setSelectedContext(null);
+                      setSelectedTemporal(null);
                       setInsightError(null);
                     }}
                     onRefresh={() => void loadEmployeeInsight(insightEmployee, true)}
@@ -1041,7 +1396,14 @@ export function DashboardApp() {
                                   {idx + 1}
                                 </span>
                                 <div className="flex-1 min-w-0">
-                                  <p className="font-bold text-sm text-slate-900 truncate">{emp.username}</p>
+                                  <p className="font-bold text-sm text-slate-900 truncate flex items-center gap-1.5">
+                                    {emp.username}
+                                    {emp.lastEngagementAt && (
+                                      <span title={`1:1 Logged on ${new Date(emp.lastEngagementAt).toLocaleDateString()}`}>
+                                        <CheckCircle2 size={14} className="text-emerald-500" />
+                                      </span>
+                                    )}
+                                  </p>
                                   <p className="text-[10px] text-slate-400 mt-0.5">
                                     {emp.responseCount} pulses · Last: {new Date(emp.lastResponseAt).toLocaleDateString()}
                                   </p>
@@ -1080,7 +1442,14 @@ export function DashboardApp() {
                                   {idx + 1}
                                 </span>
                                 <div className="flex-1 min-w-0">
-                                  <p className="font-bold text-sm text-slate-900 truncate">{emp.username}</p>
+                                  <p className="font-bold text-sm text-slate-900 truncate flex items-center gap-1.5">
+                                    {emp.username}
+                                    {emp.lastEngagementAt && (
+                                      <span title={`1:1 Logged on ${new Date(emp.lastEngagementAt).toLocaleDateString()}`}>
+                                        <CheckCircle2 size={14} className="text-emerald-500" />
+                                      </span>
+                                    )}
+                                  </p>
                                   <p className="text-[10px] text-slate-400 mt-0.5">
                                     {emp.responseCount} pulses · Last: {new Date(emp.lastResponseAt).toLocaleDateString()}
                                   </p>
@@ -1129,7 +1498,14 @@ export function DashboardApp() {
                                   {idx + 1}
                                 </span>
                                 <div className="flex-1 min-w-0">
-                                  <p className="font-bold text-sm text-slate-900 truncate">{emp.username}</p>
+                                  <p className="font-bold text-sm text-slate-900 truncate flex items-center gap-1.5">
+                                    {emp.username}
+                                    {emp.lastEngagementAt && (
+                                      <span title={`1:1 Logged on ${new Date(emp.lastEngagementAt).toLocaleDateString()}`}>
+                                        <CheckCircle2 size={14} className="text-emerald-500" />
+                                      </span>
+                                    )}
+                                  </p>
                                   <p className="text-[10px] text-slate-400">{emp.responseCount} pulses</p>
                                 </div>
                                 <div className="text-right shrink-0">
@@ -1331,12 +1707,14 @@ export function DashboardApp() {
                     employee={insightEmployee}
                     context={selectedContext}
                     insight={selectedInsight}
+                    temporal={selectedTemporal}
                     isLoading={insightLoadingFor === insightEmployee.username}
                     error={insightError}
                     onClose={() => {
                       setInsightEmployee(null);
                       setSelectedInsight(null);
                       setSelectedContext(null);
+                      setSelectedTemporal(null);
                       setInsightError(null);
                     }}
                     onRefresh={() => void loadEmployeeInsight(insightEmployee, true)}
